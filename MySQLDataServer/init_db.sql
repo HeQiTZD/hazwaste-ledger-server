@@ -281,10 +281,10 @@ CREATE TABLE idempotency_records (
 -- ------------------------------------------------------------
 CREATE TABLE manifest_daily_sequences (
   seq_date   DATE     NOT NULL,
-  last_value INT      NOT NULL DEFAULT 0 COMMENT '已分配最大流水，0~9999',
+  `last_value` INT    NOT NULL DEFAULT 0 COMMENT '已分配最大流水，0~9999',
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (seq_date),
-  CONSTRAINT chk_seq_range CHECK (last_value BETWEEN 0 AND 9999)
+  CONSTRAINT chk_seq_range CHECK (`last_value` BETWEEN 0 AND 9999)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='联单日流水';
 
 -- ------------------------------------------------------------
