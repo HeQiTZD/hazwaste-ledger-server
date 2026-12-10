@@ -1,5 +1,12 @@
 #include "HaDatabase.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <mysql.h>
 #include <array>
+#include <chrono>
+#include <stdexcept>
 #include <utility>
 
 namespace {
@@ -11,8 +18,35 @@ std::runtime_error dbError(MYSQL *c)
 }
 }
 
+HaMysqlThread::HaMysqlThread()
+{
+    if (mysql_thread_init() != 0) {
+        throw std::runtime_error("数据库初始化失败");
+    }
+}
+
+HaMysqlThread::~HaMysqlThread()
+{
+    mysql_thread_end();
+}
+
+HaDatabase::Lease::Lease(HaDatabase &pool, MYSQL *connection)
+    : pool_(pool), connection_(connection)
+{
+}
+
 HaDatabase::Lease::~Lease() {
     pool_.release(connection_);
+}
+
+MYSQL *HaDatabase::Lease::get() const
+{
+    return connection_;
+}
+
+HaDatabase::HaDatabase(DbConfig config) : config_(std::move(config))
+{
+    idle_.reserve(capacity_);
 }
 
 HaDatabase::~HaDatabase()
@@ -209,7 +243,6 @@ void HaDatabase::checkSchema()
     auto lease = acquire();
     MYSQL *c = lease->get();
     const std::array<std::pair<const char *, const char *>, 9> tables{{
-        // 九张表：表名 → 期望字段
         {"users", "id,username,password_hash,salt,password_algorithm,password_iterations,role,company_id,real_name,status,failed_count,locked_until,created_at,updated_at"},
         {"companies", "id,company_name,company_type,credit_code,contact_person,contact_phone,address,status,created_at,updated_at"},
         {"waste_categories", "id,code,name,danger_props,remark,status,created_at,updated_at"},
@@ -221,7 +254,6 @@ void HaDatabase::checkSchema()
         {"manifest_daily_sequences", "seq_date,last_value,updated_at"}
     }};
     for (const auto &table : tables) {
-        // 表名来自上面的源码常量，不接受外部输入。
         const std::string name = table.first;
         const auto metadata = query(c,
                                     "SELECT ENGINE,TABLE_COLLATION FROM information_schema.TABLES "

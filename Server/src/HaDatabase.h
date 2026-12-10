@@ -1,27 +1,20 @@
 #pragma once
 #include "HaConfig.h"
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <mysql.h>
-#include <chrono>
+#include <cstddef>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
+
+// 与当前 MySQL C API 中的结构体标签一致；此处只使用连接指针。
+struct MYSQL;
 
 class HaMysqlThread {
 public:
-	HaMysqlThread() {
-		if (mysql_thread_init() != 0)
-			throw std::runtime_error("数据库初始化失败");
-	}
-	~HaMysqlThread() { mysql_thread_end(); }
+	HaMysqlThread();
+	~HaMysqlThread();
 	HaMysqlThread(const HaMysqlThread&) = delete;
 	HaMysqlThread& operator=(const HaMysqlThread&) = delete;
 };
@@ -33,18 +26,17 @@ public:
 
 	class Lease {
 	public:
-		Lease(HaDatabase& pool, MYSQL* connection) : pool_(pool), connection_(connection) {}
+		Lease(HaDatabase& pool, MYSQL* connection);
 		~Lease();
 		Lease(const Lease&) = delete;
 		Lease& operator=(const Lease&) = delete;
-		MYSQL* get() const { return connection_; }
+		MYSQL* get() const;
 	private:
 		HaDatabase& pool_;
 		MYSQL* connection_;
 	};
 
-	explicit HaDatabase(DbConfig config) : config_(std::move(config)) {
-		idle_.reserve(capacity_);}
+	explicit HaDatabase(DbConfig config);
 
 	~HaDatabase();
 	HaDatabase(const HaDatabase&) = delete;
