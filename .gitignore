@@ -1,0 +1,10 @@
+# 本地文档与 IDE/工具缓存（按项目要求不纳入版本库）
+.md/
+.vs/
+.vscode/
+.zcode/
+
+# CMake/Ninja 构建产物
+Server/out/
+/Server/config.ini
+/Server/tests/__pycache__/

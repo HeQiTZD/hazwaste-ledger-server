@@ -1,40 +1,148 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <mysql.h>
 #include "HaConfig.h"
-
+#include "HaDatabase.h"
+#include "HaBootstrap.h"
+#include "HaLogger.h"
+#include "HaHttp.h"
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 
-int main(int argc, char* argv[])
+int main(int argc, char *argv[])
 {
-	// 默认从进程当前工作目录读取 config.ini；
-	// 也可通过第一个参数显式指定配置文件路径。
-	const std::string configPath = argc > 1 ? argv[1] : "config.ini";
+    std::unique_ptr<HaLogger> logger;
+    bool libraryReady = false;
+    int result = EXIT_FAILURE;
+    try
+    {
+        bool bootstrap = false;
+        std::string path = "config.ini";
+        bool pathSet = false;
+        for (int i = 1; i < argc; ++i)
+        {
+            const std::string argument = argv[i];
+            if (argument == "--bootstrap-admin" && !bootstrap)
+            {
+                bootstrap = true;
+            }
+            else if (argument.rfind("--", 0) == 0 || pathSet)
+            {
+                throw std::runtime_error("参数错误：仅接受配置路径和 --bootstrap-admin");
+            }
+            else
+            {
+                path = argument;
+                pathSet = true;
+            }
+        }
+        auto &config = HaConfig::instance();
+        std::string error;
+        if (!config.load(path, error))
+        {
+            throw std::runtime_error(error);
+        }
+        logger = std::make_unique<HaLogger>(config.server().logDir);
+        if (mysql_library_init(0, nullptr, nullptr) != 0)
+        {
+            throw std::runtime_error("MySQL 客户端库初始化失败");
+        }
+        libraryReady = true;
+        {
+            HaMysqlThread mysqlThread;
+            HaDatabase database(config.db());
+            database.checkSchema();
+            logger->write("INFO", "数据库连接及基础结构检查通过");
+            if (bootstrap)
+            {
+                bootstrapAdmin(database);
+                try
+                {
+                    logger->write("INFO", "首个管理员初始化成功");
+                }
+                catch (const std::exception &)
+                {
+                    std::cerr << "首个管理员已创建，运行日志写入失败，请勿重复初始化\n";
+                }
+            }
+            else
+            {
+                httplib::SSLServer server(config.server().certFile.c_str(), config.server().keyFile.c_str());
+                if (!server.is_valid())
+                {
+                    throw std::runtime_error("HTTPS 证书或私钥加载失败");
+                }
 
-	HaConfig& config = HaConfig::instance();
-	std::string error;
+                server.set_pre_routing_handler([](const httplib::Request &, httplib::Response &response) {
+                    ensureRequestId(response);
+                    return httplib::Server::HandlerResponse::Unhandled;
+                });
+                server.set_exception_handler(
+                    [&](const httplib::Request &, httplib::Response &response, std::exception_ptr) {
+                        // httplib 已设置 500，响应体由错误处理器统一生成。
+                        try
+                        {
+                            logger->write("ERROR", "请求失败 requestId=" + ensureRequestId(response));
+                        }
+                        catch (...)
+                        {
+                            std::cerr << "运行日志写入失败\n";
+                        }
+                    });
+                server.set_error_handler([](const httplib::Request &, httplib::Response &response) {
+                    httpError(response, response.status);
+                });
 
-	if (!config.load(configPath, error))
-	{
-		std::cerr << "配置加载失败: " << error << '\n';
-		return EXIT_FAILURE;
-	}
+                // 替换 httplib 默认的地址复用设置，在 bind 前要求独占。
+                server.set_socket_options([](SOCKET sock) {
+                    const BOOL exclusive = TRUE;
+                    if (setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                                   reinterpret_cast<const char *>(&exclusive), sizeof(exclusive)) == SOCKET_ERROR)
+                    {
+                        const int error = WSAGetLastError();
+                        closesocket(sock);
+                        throw std::runtime_error("设置端口独占失败，错误码 " + std::to_string(error));
+                    }
+                });
+                server.set_read_timeout(10, 0);
+                server.set_write_timeout(10, 0);
+                const int port = static_cast<int>(config.server().port);
+                if (!server.bind_to_port("0.0.0.0", port))
+                {
+                    throw std::runtime_error("HTTPS 端口绑定失败，请检查端口占用或权限：" + std::to_string(port));
+                }
+                logger->write("INFO", "HTTPS 端口绑定成功：" + std::to_string(port));
+                if (!server.listen_after_bind())
+                {
+                    throw std::runtime_error("HTTPS 监听失败");
+                }
+            }
+        }
+        result = EXIT_SUCCESS;
+    }
+    catch (const std::exception &exception)
+    {
+        std::cerr << "启动或运行失败：" << exception.what() << '\n';
+        if (logger)
+        {
+            try
+            {
+                logger->write("ERROR", exception.what());
+            }
+            catch (...)
+            {
+                std::cerr << "运行日志写入失败\n";
+            }
+        }
+    }
 
-	const ServerConfig& server = config.server();
-	const DbConfig& db = config.db();
-
-	// 仅输出非敏感字段，禁止输出数据库口令。
-	std::cout << "配置加载成功\n"
-		<< "配置文件: " << configPath << '\n'
-		<< "服务端端口: " << server.port << '\n'
-		<< "会话时长: " << server.sessionHours << " 小时\n"
-		<< "日志目录: " << server.logDir << '\n'
-		<< "证书文件: " << server.certFile << '\n'
-		<< "私钥文件: " << server.keyFile << '\n'
-		<< "数据库主机: " << db.host << '\n'
-		<< "数据库端口: " << db.port << '\n'
-		<< "数据库名: " << db.database << '\n'
-		<< "数据库用户: " << db.user << '\n'
-		<< "连接超时: " << db.acquireTimeOutSec << " 秒\n";
-
-	return EXIT_SUCCESS;
+    if (libraryReady)
+    {
+        mysql_library_end();
+    }
+    return result;
 }

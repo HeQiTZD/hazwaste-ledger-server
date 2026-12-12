@@ -64,10 +64,12 @@ MYSQL *HaDatabase::connect()
         throw std::runtime_error("数据库连接分配失败");
     }
     try {
-        unsigned int timeout = config_.acquireTimeOutSec;
-        if (mysql_options(c, MYSQL_OPT_CONNECT_TIMEOUT, &timeout) != 0 ||
-            mysql_options(c, MYSQL_OPT_READ_TIMEOUT, &timeout) != 0 ||
-            mysql_options(c, MYSQL_OPT_WRITE_TIMEOUT, &timeout) != 0) {
+        // 读取超时要给 Bootstrap 的 3 秒命名锁等待留出响应时间。
+        constexpr unsigned int readTimeout = 10;
+        constexpr unsigned int writeTimeout = 10;
+        if (mysql_options(c, MYSQL_OPT_CONNECT_TIMEOUT, &config_.acquireTimeOutSec) != 0 ||
+            mysql_options(c, MYSQL_OPT_READ_TIMEOUT, &readTimeout) != 0 ||
+            mysql_options(c, MYSQL_OPT_WRITE_TIMEOUT, &writeTimeout) != 0) {
             throw dbError(c);
         }
         if (!mysql_real_connect(c, config_.host.c_str(), config_.user.c_str(),
@@ -115,7 +117,7 @@ std::unique_ptr<HaDatabase::Lease> HaDatabase::acquire()
         if (!c) {
             c = connect();
         }
-        return std::make_unique<Lease>(*this, c);
+        return std::unique_ptr<Lease>(new Lease(*this, c));
     } catch (...) {
         if (c) {
             mysql_close(c);
@@ -217,7 +219,10 @@ void HaDatabase::execute(MYSQL *c, const std::string &sql,
 
 HaTransaction::HaTransaction(MYSQL *c) : connection_(c)
 {
-    HaDatabase::execute(c, "START TRANSACTION");
+    // MySQL 8.4 不支持预处理这条固定事务控制语句。
+    if (mysql_query(connection_, "START TRANSACTION") != 0) {
+        throw dbError(connection_);
+    }
 }
 
 HaTransaction::~HaTransaction()
@@ -251,7 +256,7 @@ void HaDatabase::checkSchema()
         {"manifest_items", "id,manifest_id,ledger_id,waste_name,category_id,category_code_snapshot,category_name_snapshot,physical_form,quantity,quantity_unit,disposal_method,created_at"},
         {"operation_logs", "id,user_id,attempted_username,username,role,action,object_type,object_id,result,detail,request_id,created_at"},
         {"idempotency_records", "id,user_id,request_key,request_hash,method,path,state,response_status,response_body,created_at,updated_at"},
-        {"manifest_daily_sequences", "seq_date,last_value,updated_at"}
+        {"manifest_daily_sequences", "seq_date,`last_value`,updated_at"}
     }};
     for (const auto &table : tables) {
         const std::string name = table.first;
@@ -266,8 +271,8 @@ void HaDatabase::checkSchema()
         try {
             query(c, "SELECT " + std::string(table.second)
                          + " FROM `" + name + "` LIMIT 0");
-        } catch (...) {
-            throw std::runtime_error("字段结构不符：" + name);
+        } catch (const std::runtime_error &error) {
+            throw std::runtime_error("字段检查失败：" + name + "，" + error.what());
         }
     }
     const auto types = query(c,

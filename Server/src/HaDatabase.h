@@ -26,12 +26,13 @@ public:
 
 	class Lease {
 	public:
-		Lease(HaDatabase& pool, MYSQL* connection);
 		~Lease();
 		Lease(const Lease&) = delete;
 		Lease& operator=(const Lease&) = delete;
 		MYSQL* get() const;
 	private:
+		friend class HaDatabase;
+		Lease(HaDatabase& pool, MYSQL* connection);
 		HaDatabase& pool_;
 		MYSQL* connection_;
 	};
@@ -48,7 +49,6 @@ public:
 		const std::vector<std::string>& parameters = {});
 
 private:
-	friend class Lease;
 	MYSQL* connect();
 	void release(MYSQL* connection) noexcept;
 

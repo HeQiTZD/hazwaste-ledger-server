@@ -82,11 +82,12 @@ add_custom_command(TARGET hazwaste_server POST_BUILD
           "$<TARGET_FILE_DIR:hazwaste_server>"
 )
 
-# config.ini 是运行期配置，缺失时不阻塞构建
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/config.ini")
-  add_custom_command(TARGET hazwaste_server POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_SOURCE_DIR}/config.ini"
-            "$<TARGET_FILE_DIR:hazwaste_server>/config.ini"
-  )
+# 运行时显式指定配置路径，不随二进制文件分发凭据。
+option(HA_BUILD_CHECKS "Build local database checks" OFF)
+if(HA_BUILD_CHECKS)
+    add_executable(db_check tests/db_check.cpp src/HaConfig.cpp src/HaDatabase.cpp)
+    target_include_directories(db_check PRIVATE src "${MYSQL_INCLUDE_DIR}")
+    target_compile_options(db_check PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_link_libraries(db_check PRIVATE "${MYSQL_LIBRARY}" ws2_32)
+    add_dependencies(db_check hazwaste_server)
 endif()
